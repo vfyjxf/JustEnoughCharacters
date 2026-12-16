@@ -6,6 +6,7 @@ import me.towdium.jecharacters.probe.analyzer.GenerateYamlHelper.InsertedTarget;
 import me.towdium.jecharacters.probe.model.ProbeManifest;
 import me.towdium.jecharacters.probe.model.ProbeReport;
 import me.towdium.jecharacters.probe.model.ProbeReport.CandidateRuntimeResult;
+import me.towdium.jecharacters.probe.runtime.ProbePayloadCodec;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
@@ -29,6 +30,7 @@ public class ProbeSettler {
         public Path reportPath;
         public Path generateYamlPath;
         public Path mappingYamlPath;
+        public String reportSourceUrl = "";
         public boolean applyChanges = false;
         public boolean includeObserveEquals = false;
     }
@@ -41,6 +43,7 @@ public class ProbeSettler {
         public String mcVersion = "";
         public Boolean userConfirmedWorked;
         public String userNote = "";
+        public String reportSourceUrl = "";
         public List<SettledEntry> approved = new ArrayList<>();
         public List<SettledEntry> needsReview = new ArrayList<>();
         public List<SettledEntry> alreadyPresent = new ArrayList<>();
@@ -94,6 +97,7 @@ public class ProbeSettler {
         result.mcVersion = report.mcVersion;
         result.userConfirmedWorked = report.userFeedback.confirmedWorked;
         result.userNote = report.userFeedback.note != null ? report.userFeedback.note : "";
+        result.reportSourceUrl = options.reportSourceUrl != null ? options.reportSourceUrl : "";
 
         for (ProbeManifest.ExistingTargetInfo info : report.existingTargets) {
             if (!"PRESENT".equals(info.status)) {
@@ -168,31 +172,7 @@ public class ProbeSettler {
     }
 
     public static String extractJsonPayload(String text) {
-        if (text == null || text.isBlank()) {
-            throw new IllegalArgumentException("Empty report input");
-        }
-        String trimmed = text.trim();
-        if (trimmed.startsWith("{")) {
-            return trimmed;
-        }
-        int startIdx = text.indexOf(ProbeReport.REPORT_START_MARKER);
-        int endIdx = text.indexOf(ProbeReport.REPORT_END_MARKER);
-        if (startIdx >= 0 && endIdx > startIdx) {
-            String between = text.substring(startIdx + ProbeReport.REPORT_START_MARKER.length(), endIdx).trim();
-            // Strip optional markdown ```json fences
-            if (between.startsWith("```")) {
-                int firstNl = between.indexOf('\n');
-                if (firstNl > 0) {
-                    between = between.substring(firstNl + 1);
-                }
-                int closingFence = between.lastIndexOf("```");
-                if (closingFence >= 0) {
-                    between = between.substring(0, closingFence);
-                }
-            }
-            return between.trim();
-        }
-        throw new IllegalArgumentException("Could not locate JSON object or " + ProbeReport.REPORT_START_MARKER + " markers in input");
+        return ProbePayloadCodec.decodeToJson(text);
     }
 
     private static String buildApprovalReason(CandidateRuntimeResult r) {
@@ -221,6 +201,9 @@ public class ProbeSettler {
         sb.append("## JECh Compat Probe Settlement (`").append(r.probeId).append("`)\n\n");
         sb.append("- **Mod**: `").append(r.modName).append("` (`").append(r.modVersion).append("`, `")
                 .append(r.mcVersion).append("` / `").append(r.loader).append("`)\n");
+        if (r.reportSourceUrl != null && !r.reportSourceUrl.isBlank()) {
+            sb.append("- **Raw Probe Upload**: ").append(r.reportSourceUrl).append("\n");
+        }
         if (r.userConfirmedWorked != null) {
             sb.append("- **User In-Game Verification**: ")
                     .append(r.userConfirmedWorked ? "Confirmed working" : "Reported NOT working");

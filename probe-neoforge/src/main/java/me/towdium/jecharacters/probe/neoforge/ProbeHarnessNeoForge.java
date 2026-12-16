@@ -9,6 +9,7 @@ import net.neoforged.fml.ModList;
 import net.neoforged.fml.common.EventBusSubscriber;
 import net.neoforged.fml.common.Mod;
 import net.neoforged.fml.loading.FMLPaths;
+import net.neoforged.neoforge.client.event.ClientTickEvent;
 import net.neoforged.neoforge.client.event.RegisterClientCommandsEvent;
 import net.neoforged.neoforge.event.GameShuttingDownEvent;
 import net.neoforged.neoforge.event.entity.EntityJoinLevelEvent;
@@ -36,6 +37,11 @@ public class ProbeHarnessNeoForge {
             if (event.getEntity() instanceof Player && event.getLevel().isClientSide) {
                 ProbeClientBridge.sendWelcomeBannerOnce();
             }
+        }
+
+        @SubscribeEvent
+        public static void onClientTick(ClientTickEvent.Post event) {
+            ProbeClientBridge.onClientTick();
         }
 
         @SubscribeEvent

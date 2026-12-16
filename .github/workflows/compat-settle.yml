@@ -1,9 +1,9 @@
 # JECh Self-Service Compat Probe Settlement CI
 #
-# Triggered when a user pastes their exported `jech-probe/latest-summary.md` (containing the
-# `<!-- JECH_PROBE_REPORT_START -->` payload) or comments `/jech-settle` on an issue, or via
-# manual `workflow_dispatch`. Validates runtime pinyin-delta evidence, updates `generate.yaml`,
-# verifies the full NeoForge + Fabric build, and opens a Draft PR linking the issue.
+# Automatically triggered when a user replies on a `compat-probe` issue with a report link
+# (paste.rs / dpaste.org / mclo.gs / Gist / uploaded file) or inline payload — no slash command
+# required. Fetches and validates the runtime report, updates `generate.yaml`, verifies the full
+# NeoForge & Fabric build, and opens a review-ready PR linking the issue.
 name: compat-settle
 
 on:
@@ -12,7 +12,7 @@ on:
   workflow_dispatch:
     inputs:
       report_payload:
-        description: "Pasted summary markdown, raw report JSON, or direct URL to .json/.md report"
+        description: "Paste URL (paste.rs / dpaste.org / mclo.gs / Gist), summary markdown, or raw JSON"
         required: true
         type: string
       issue_number:
@@ -49,7 +49,13 @@ jobs:
       github.event_name == 'workflow_dispatch'
       || (github.event_name == 'issue_comment'
           && !github.event.issue.pull_request
-          && (contains(github.event.comment.body, '<!-- JECH_PROBE_REPORT_START -->')
+          && github.event.comment.user.type != 'Bot'
+          && (contains(github.event.comment.body, 'paste.rs/')
+              || contains(github.event.comment.body, 'dpaste.org/')
+              || contains(github.event.comment.body, 'mclo.gs/')
+              || contains(github.event.comment.body, 'gist.github')
+              || contains(github.event.comment.body, 'JECH_PROBE_B64_START')
+              || contains(github.event.comment.body, '<!-- JECH_PROBE_REPORT_START -->')
               || contains(github.event.comment.body, '/jech-settle')))
     steps:
       - name: Check out 1.21.1 branch
@@ -67,16 +73,19 @@ jobs:
         uses: gradle/actions/setup-gradle@v6
         with:
           gradle-version: wrapper
+          cache-read-only: true
           gradle-home-cache-excludes: |
             caches/neoformruntime/intermediate_results
 
-      - name: Cache Minecraft transformations
-        uses: actions/cache@v5
+      - name: Restore Minecraft transformations cache
+        uses: actions/cache/restore@v5
         with:
           path: ~/.gradle/caches/neoformruntime/intermediate_results
           key: neoform-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('gradle.properties', '**/*.gradle', 'gradle/wrapper/gradle-wrapper.properties', '**/accesstransformer.cfg') }}
+          restore-keys: |
+            neoform-${{ runner.os }}-${{ runner.arch }}-
 
-      - name: Extract report payload and settle into generate.yaml
+      - name: Fetch report payload and settle into generate.yaml
         id: settle
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -96,16 +105,25 @@ jobs:
           python3 scripts/compat-probe/parse_issue.py \
             --mode extract-report \
             --comment-body-file settle-work/raw-input.txt \
-            --out settle-work/report-payload.txt
+            --out settle-work/report-payload.txt \
+            --out-source-url settle-work/source-url.txt
+
+          SOURCE_URL=$(cat settle-work/source-url.txt || true)
 
           ./gradlew :compat-probe-analyzer:installDist
-          "$(pwd)/compat-probe-analyzer/build/install/compat-probe-analyzer/bin/compat-probe-analyzer" settle \
-            --report "$(pwd)/settle-work/report-payload.txt" \
-            --generate-yaml "$(pwd)/generate.yaml" \
-            --mapping-yaml "$(pwd)/mapping.yaml" \
-            --apply \
-            --out-summary "$(pwd)/settle-work/settlement-summary.md" \
+          SETTLE_CMD=(
+            "$(pwd)/compat-probe-analyzer/build/install/compat-probe-analyzer/bin/compat-probe-analyzer" settle
+            --report "$(pwd)/settle-work/report-payload.txt"
+            --generate-yaml "$(pwd)/generate.yaml"
+            --mapping-yaml "$(pwd)/mapping.yaml"
+            --apply
+            --out-summary "$(pwd)/settle-work/settlement-summary.md"
             --out-json "$(pwd)/settle-work/settlement-result.json"
+          )
+          if [ -n "$SOURCE_URL" ]; then
+            SETTLE_CMD+=(--report-url "$SOURCE_URL")
+          fi
+          "${SETTLE_CMD[@]}"
 
           APPLIED_COUNT=$(python3 -c 'import json; print(len(json.load(open("settle-work/settlement-result.json"))["appliedToYaml"]))')
           PROBE_ID=$(python3 -c 'import json; print(json.load(open("settle-work/settlement-result.json"))["probeId"])')
@@ -171,20 +189,27 @@ jobs:
           path: settle-work/
           if-no-files-found: ignore
 
-      - name: Post settlement summary to Issue
+      - name: Post concise settlement reply to Issue
         if: ${{ steps.settle.outputs.issue_number != '' }}
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           ISSUE_NUMBER: ${{ steps.settle.outputs.issue_number }}
           PR_URL: ${{ steps.pr.outputs.pr_url }}
+          APPLIED_COUNT: ${{ steps.settle.outputs.applied_count }}
         run: |
           {
-            cat settle-work/settlement-summary.md
-            echo ""
             if [ -n "$PR_URL" ]; then
-              echo "✅ 已自动通过 NeoForge/Fabric 构建验证并创建待审查 PR: ${PR_URL}"
+              echo "✅ 已收到报告并通过构建验证，已自动开启 PR：${PR_URL}"
+              echo ""
+              echo "感谢协助测试！现在可以直接从 \`mods/\` 中删除探针 Mod，等待维护者审查合并即可。"
             else
-              echo "ℹ️ 本次未自动写入新目标到 \`generate.yaml\`（可能无新增拼音命中、目标已存在或仅包含需人工复核的条目）。"
+              echo "ℹ️ 已收到你的报告，但本次没有自动匹配到可直接合并的新目标（可能已支持或需要维护者人工排查）。"
             fi
+            echo ""
+            echo "<details>"
+            echo "<summary>📋 结算详情（新增 ${APPLIED_COUNT} 条目标）</summary>"
+            echo ""
+            cat settle-work/settlement-summary.md
+            echo "</details>"
           } > settle-work/issue-reply.md
           gh issue comment "$ISSUE_NUMBER" --body-file settle-work/issue-reply.md

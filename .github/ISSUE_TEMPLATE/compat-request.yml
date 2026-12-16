@@ -6,8 +6,8 @@ body:
   - type: markdown
     attributes:
       value: |
-        提交后 CI 将自动下载该模组并进行字节码静态分析，为你构建一个轻量级 **JECh 自测探针 Mod (`jech-probe-harness-*.jar`)**。
-        你只需把它和 JECh、目标模组一起放入 `mods/` 进游戏测试搜索框，导出摘要粘贴回本 Issue，CI 即可自动结算并生成修复 PR！
+        提交后 CI 会自动为你构建一个临时 **自测探针 `.jar`** 并给出直链下载。
+        你只需丢进 `mods/` 进游戏搜一下拼音，点一下聊天栏弹出的「一键上传」把链接贴回本 Issue，CI 就会自动生成合并 PR！
 
   - type: input
     id: mod_source

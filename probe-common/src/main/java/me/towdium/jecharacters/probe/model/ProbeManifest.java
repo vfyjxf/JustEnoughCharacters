@@ -29,6 +29,8 @@ public class ProbeManifest {
     public String mcVersion = "1.21.1";
     public String issueType = "missing";
     public String issueNumber = "";
+    public String repository = "";
+    public String issueUrl = "";
     public String suffixClassName = "net/minecraft/client/searchtree/SuffixArray";
     public TargetModInfo targetMod = new TargetModInfo();
     public List<ExistingTargetInfo> existingTargets = new ArrayList<>();

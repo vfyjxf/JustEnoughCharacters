@@ -282,7 +282,7 @@ public class ProbeRuntimeEngine {
             }
             return pattern.matcher(haystack);
         } catch (Throwable t) {
-            stats.errors.incrementAndGet();
+            onCandidateError(stats, t);
             return pattern.matcher(haystack);
         }
     }
@@ -372,12 +372,23 @@ public class ProbeRuntimeEngine {
                 jech = Boolean.TRUE.equals(jechEval.get());
             }
         } catch (Throwable t) {
-            stats.errors.incrementAndGet();
+            onCandidateError(stats, t);
             return vanilla;
         }
         if (jech) stats.jechHits.incrementAndGet();
         recordTelemetry(stats, haystack, query, vanilla, jech);
         return shouldReturnJech(stats) ? jech : vanilla;
+    }
+
+    private void onCandidateError(CandidateStats stats, Throwable t) {
+        long count = stats.errors.incrementAndGet();
+        if (stats.activeEnabled.compareAndSet(true, false)) {
+            LOGGER.warn("JECh probe candidate #{} ({}) threw {}; auto-demoted to observe mode for safety.",
+                    stats.candidate.id, stats.candidate.target, t.toString());
+        } else if (count == 1) {
+            LOGGER.warn("JECh probe candidate #{} ({}) threw {}.",
+                    stats.candidate.id, stats.candidate.target, t.toString());
+        }
     }
 
     private void recordTelemetry(
@@ -545,6 +556,19 @@ public class ProbeRuntimeEngine {
 
     public long getTotalPinyinDeltaHits() {
         return statsById.values().stream().mapToLong(s -> s.pinyinDeltaHits.get()).sum();
+    }
+
+    public long getTotalCjkCalls() {
+        return statsById.values().stream().mapToLong(s -> s.cjkCalls.get()).sum();
+    }
+
+    public long getTotalInvokedCandidates() {
+        return statsById.values().stream().filter(s -> s.totalCalls.get() > 0).count();
+    }
+
+    public boolean isCandidateActiveEnabled(int id) {
+        CandidateStats stats = statsById.get(id);
+        return stats != null && stats.activeEnabled.get();
     }
 
     public ProbeReport buildReport() {

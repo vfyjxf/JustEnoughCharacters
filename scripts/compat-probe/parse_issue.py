@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
-"""Parse GitHub Issue Forms, /jech-probe comments, or workflow_dispatch inputs
-into a normalized JSON config for JECh self-service compat probe CI.
+"""Parse GitHub Issue Forms, /jech-probe comments, or workflow_dispatch inputs,
+and fetch multi-host probe reports (paste.rs, dpaste.org, mclo.gs, Gist, GitHub attachments)
+for JECh self-service compat probe CI.
 """
 
 from __future__ import annotations
@@ -10,11 +11,15 @@ import json
 import os
 import re
 import sys
+import time
 import urllib.request
 from pathlib import Path
 
 REPORT_START = "<!-- JECH_PROBE_REPORT_START -->"
 REPORT_END = "<!-- JECH_PROBE_REPORT_END -->"
+B64_START = "JECH_PROBE_B64_START"
+B64_END = "JECH_PROBE_B64_END"
+USER_AGENT = "jech-compat-probe/0.2 (github:Towdium/JustEnoughCharacters)"
 
 
 def parse_issue_form(body: str) -> dict[str, str]:
@@ -62,7 +67,6 @@ def parse_issue_form(body: str) -> dict[str, str]:
         else:
             loader = "neoforge"
 
-    # Fallback: scan body for first Modrinth/CurseForge URL if user didn't use the template
     if not mod_source:
         m = re.search(r"https?://(?:www\.)?(?:modrinth\.com/(?:mod|project)/[^\s)>]+|curseforge\.com/minecraft/mc-mods/[^\s)>]+)", body or "")
         if m:
@@ -115,29 +119,95 @@ def sanitize_slug(text: str) -> str:
     return (s or "mod")[:32]
 
 
-def extract_report_from_text(text: str) -> str:
-    """Extract embedded report payload or fetch an attached GitHub .json/.md file URL."""
+def fetch_url_text(url: str, retries: int = 3) -> str:
+    headers = {"User-Agent": USER_AGENT}
+    token = os.environ.get("GITHUB_TOKEN") or os.environ.get("GH_TOKEN")
+    if token and ("github.com" in url or "githubusercontent.com" in url):
+        headers["Authorization"] = f"Bearer {token}"
+    last_err: Exception | None = None
+    for attempt in range(1, retries + 1):
+        try:
+            req = urllib.request.Request(url, headers=headers)
+            with urllib.request.urlopen(req, timeout=30) as resp:
+                return resp.read().decode("utf-8", errors="replace")
+        except Exception as e:
+            last_err = e
+            if attempt < retries:
+                time.sleep(attempt * 1.5)
+    assert last_err is not None
+    raise last_err
+
+
+def normalize_paste_raw_url(url: str) -> tuple[str, str]:
+    """Return (display_url, raw_fetch_url) for supported paste hosts."""
+    clean = url.rstrip(".,;:!?)\"'`>]")
+
+    # mclo.gs -> https://api.mclo.gs/1/raw/<id>
+    m = re.match(r"https?://(?:www\.)?mclo\.gs/([A-Za-z0-9]+)", clean)
+    if m:
+        return (f"https://mclo.gs/{m.group(1)}", f"https://api.mclo.gs/1/raw/{m.group(1)}")
+    m = re.match(r"https?://api\.mclo\.gs/1/raw/([A-Za-z0-9]+)", clean)
+    if m:
+        return (f"https://mclo.gs/{m.group(1)}", clean)
+
+    # dpaste.org -> https://dpaste.org/<id>/raw
+    m = re.match(r"https?://(?:www\.)?dpaste\.org/([A-Za-z0-9]+)(?:/raw)?/?$", clean)
+    if m:
+        return (f"https://dpaste.org/{m.group(1)}", f"https://dpaste.org/{m.group(1)}/raw")
+
+    # paste.rs -> raw URL is itself
+    m = re.match(r"https?://paste\.rs/([A-Za-z0-9._-]+)", clean)
+    if m:
+        return (clean, clean)
+
+    # GitHub Gist -> raw
+    m = re.match(r"https?://gist\.github\.com/([^/]+)/([A-Za-z0-9]+)(?:/raw.*)?", clean)
+    if m:
+        raw = clean if "/raw" in clean else f"https://gist.githubusercontent.com/{m.group(1)}/{m.group(2)}/raw"
+        return (clean, raw)
+
+    return (clean, clean)
+
+
+def extract_report_from_text(text: str) -> tuple[str, str]:
+    """Extract embedded payload or fetch from paste.rs / dpaste.org / mclo.gs / Gist / attachment.
+
+    Returns (payload_text, source_url).
+    """
     if not text:
         raise ValueError("Empty comment/report text")
+
+    # 1. Direct inline encoded or JSON payload
+    if B64_START in text and B64_END in text:
+        return (text, "")
     if REPORT_START in text and REPORT_END in text:
-        return text
+        return (text, "")
     stripped = text.strip()
     if stripped.startswith("{") and '"probeId"' in stripped:
-        return stripped
-    # Check for an uploaded GitHub attachment link (.json or .md)
-    m = re.search(r"https://github\.com/user-attachments/files/\d+/[^\s)\"']+\.(?:json|md)", text)
-    if not m:
-        m = re.search(r"https://[^\s)\"']+\.(?:json|md)", text)
-    if m:
-        url = m.group(0)
-        headers = {"User-Agent": "jech-compat-probe/0.1"}
-        token = os.environ.get("GITHUB_TOKEN") or os.environ.get("GH_TOKEN")
-        if token and "github.com" in url:
-            headers["Authorization"] = f"Bearer {token}"
-        req = urllib.request.Request(url, headers=headers)
-        with urllib.request.urlopen(req, timeout=30) as resp:
-            return resp.read().decode("utf-8", errors="replace")
-    raise ValueError("No embedded JECh probe report marker or downloadable .json/.md attachment found in text")
+        return (stripped, "")
+
+    # 2. Multi-host paste URLs (paste.rs, dpaste.org, mclo.gs, gist, github attachment)
+    url_patterns = [
+        r"https?://paste\.rs/[A-Za-z0-9._-]+",
+        r"https?://(?:www\.)?dpaste\.org/[A-Za-z0-9]+(?:/raw)?",
+        r"https?://(?:www\.)?mclo\.gs/[A-Za-z0-9]+",
+        r"https?://api\.mclo\.gs/1/raw/[A-Za-z0-9]+",
+        r"https?://gist\.githubusercontent\.com/[^\s)\"'`<>]+",
+        r"https?://gist\.github\.com/[^/\s]+/[A-Za-z0-9]+(?:/raw[^\s)\"'`<>]*)?",
+        r"https://github\.com/user-attachments/files/\d+/[^\s)\"'`<>]+\.(?:json|md|txt)",
+        r"https://[^\s)\"'`<>]+\.(?:json|md|txt)",
+    ]
+    for pat in url_patterns:
+        m = re.search(pat, text)
+        if m:
+            display_url, raw_url = normalize_paste_raw_url(m.group(0))
+            body = fetch_url_text(raw_url)
+            return (body, display_url)
+
+    raise ValueError(
+        "No supported JECh probe report URL (paste.rs, dpaste.org, mclo.gs, Gist, attachment) "
+        "or inline report payload found in comment"
+    )
 
 
 def main() -> int:
@@ -154,14 +224,18 @@ def main() -> int:
     ap.add_argument("--extra-packages", default="")
     ap.add_argument("--probe-id", default="")
     ap.add_argument("--out", type=Path, required=True)
+    ap.add_argument("--out-source-url", type=Path)
     args = ap.parse_args()
 
     if args.mode == "extract-report":
         raw = args.comment_body_file.read_text(encoding="utf-8") if args.comment_body_file and args.comment_body_file.exists() else ""
-        extracted = extract_report_from_text(raw)
+        extracted, source_url = extract_report_from_text(raw)
         args.out.parent.mkdir(parents=True, exist_ok=True)
         args.out.write_text(extracted, encoding="utf-8")
-        print(f"Extracted probe report payload ({len(extracted)} chars) to {args.out}")
+        if args.out_source_url:
+            args.out_source_url.parent.mkdir(parents=True, exist_ok=True)
+            args.out_source_url.write_text(source_url, encoding="utf-8")
+        print(f"Extracted probe report payload ({len(extracted)} chars, source={source_url or 'inline'}) to {args.out}")
         return 0
 
     data = {
@@ -177,7 +251,6 @@ def main() -> int:
     if args.comment_body_file and args.comment_body_file.exists():
         data.update({k: v for k, v in parse_comment_overrides(args.comment_body_file.read_text(encoding="utf-8")).items() if v})
 
-    # Explicit workflow_dispatch overrides take precedence
     for key, val in [
         ("mod_source", args.mod_source),
         ("loader", args.loader.lower() if args.loader else ""),

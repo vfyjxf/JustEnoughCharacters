@@ -116,6 +116,8 @@ public class ModJarScanner {
         public String probeId = "local";
         public String issueType = "missing";
         public String issueNumber = "";
+        public String repository = "";
+        public String issueUrl = "";
         public String modNameOverride = "";
         public String modVersionOverride = "";
         public String sourceUrl = "";
@@ -177,6 +179,8 @@ public class ModJarScanner {
         manifest.mcVersion = options.mcVersion;
         manifest.issueType = options.issueType;
         manifest.issueNumber = options.issueNumber != null ? options.issueNumber : "";
+        manifest.repository = options.repository != null ? options.repository : "";
+        manifest.issueUrl = options.issueUrl != null ? options.issueUrl : "";
         manifest.suffixClassName = suffixClass;
 
         manifest.targetMod.modIds = new ArrayList<>(acc.modIds);

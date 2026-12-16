@@ -1,73 +1,21 @@
 # JECh Self-Service Compat Probe (1.21.1)
 
-自助模组拼音兼容探测与结题系统，用于将用户的兼容缺失/破损反馈闭环自动化：
+面向玩家的极简自助兼容探测与自动开 PR 闭环：
 
 ```
-Issue / workflow_dispatch
-  -> resolve_mod.py (下载 Modrinth / CurseForge / 直链 jar)
-  -> compat-probe-analyzer scan (ASM 静态字节码分析 + generate.yaml 破损检测 + 启发式打分)
-  -> 构建专属探针 Mod: jech-probe-harness-1.21.1-<loader>-<probeId>.jar (内嵌 probe-manifest.json)
-  -> 用户下载放入 mods/ 与 JECh + 目标模组同启测试
-  -> ProbeClassTransformer 按候选 ID 注入，仅对含 CJK 文本的查询计算 vanilla vs JECh 拼音差集 (pinyinDelta)
-  -> 记录 StackWalker 调用栈 + 当前 Screen + 命中样本，导出 jech-probe/latest-summary.md & latest-report.json
-  -> 用户复制 latest-summary.md 回复 Issue
-  -> compat-settle.yml 校验并回写 generate.yaml -> 验证 NeoForge/Fabric 全量构建 -> 自动开启待审查 PR (审查后可直接合并)
+用户提交 Issue
+  -> compat-probe.yml 拉取模组 + 静态 ASM 扫描 + 构建探针 .jar
+  -> 发布到滚动预发布 Release (probe-builds)，Bot 回复 3 步极简卡片 + 免登录 .jar 直链
+  -> 用户丢进 mods/ 进游戏打开搜索框打拼音 -> 关闭界面
+  -> 聊天栏自动弹出 [✔ 拼音有效 · 一键上传] / [✖ 仍未生效 · 上传排查]
+  -> 探针使用 gzip+Base64 防审查编码，自动多点容灾上传 (paste.rs -> dpaste.org -> mclo.gs)
+  -> 自动复制链接到剪贴板并给出 [🔗 打开 Issue 粘贴回复] 按钮
+  -> 用户粘贴链接回复 Issue -> compat-settle.yml 自动拉取报告、回写 generate.yaml、全量构建校验、开启待审查 PR
 ```
 
-## 模块结构
+## 抗误伤与容灾设计
 
-| 模块 | 职责 |
-| :--- | :--- |
-| `probe-common` | 纯 Java 21 共享库：`ProbeManifest` / `ProbeReport` 模型、`ProbeClassTransformer` (ASM)、`ProbeRuntimeEngine`、`ProbeReportRenderer`、`ProbeRuntime` |
-| `compat-probe-analyzer` | 静态分析与结题 CLI (`scan` / `settle`) + 端到端字节码与 PinIn 集成测试 |
-| `probe-mc-common` | NeoForge / Fabric 共享的 MC 客户端桥接 (`JechPinyinMatcher`、`ProbedSuffixArray`、`/jechprobe` 指令、自动导出与聊天提示) |
-| `probe-coremod-neoforge` | NeoForge `ICoreMod` 字节码注入库 (通过 `jarJar` 打入 `probe-neoforge`) |
-| `probe-neoforge` | NeoForge 1.21.1 探针客户端 Mod (`jech_probe`) |
-| `probe-fabric` | Fabric 1.21.1 探针客户端 Mod (`jech_probe`，通过 `ProbeMixinPlugin` 链式挂钩，与 JECh 共存) |
-| `scripts/compat-probe/` | `parse_issue.py` (解析 Issue Form / 评论指令 / 结题载荷) 与 `resolve_mod.py` (拉取模组 jar) |
-| `.github/workflows/compat-probe.yml` | 自助静态扫描 + 探针构建工作流 |
-| `.github/workflows/compat-settle.yml` | 自助结题 + `generate.yaml` 更新 + Draft PR 工作流 |
-
-## 游戏内指令 (`/jechprobe`)
-
-- `/jechprobe` 或 `/jechprobe status` — 查看当前探针状态、注入数量和已命中的拼音目标
-- `/jechprobe start [label]` — 开启聚焦录制窗口（记录精准窗口内命中）
-- `/jechprobe stop` — 结束录制窗口并立即导出报告
-- `/jechprobe export` — 导出 `jech-probe/report-*.json` 与 `jech-probe/summary-*.md`（并在聊天栏输出可点击文件路径）
-- `/jechprobe mode <active|observe>` — 切换实时启用拼音匹配 (`active`) 或仅观察不改写结果 (`observe`)
-- `/jechprobe toggle <id>` — 热开关单个候选目标（排查误伤无需重启）
-- `/jechprobe confirm <yes|no> [note]` — 标记游戏内肉眼验证是否生效并立即导出
-
-> 即使玩家未运行任何指令，探针也会被动捕获所有 `pinyinDelta` 命中并在关闭游戏时自动导出 `jech-probe/latest-summary.md`。
-
-## 本地 CLI 用法
-
-```bash
-# 1. 静态扫描目标模组 jar
-./gradlew :compat-probe-analyzer:run --args="scan \
-  --jar /path/to/target-mod.jar \
-  --loader neoforge \
-  --mc-version 1.21.1 \
-  --probe-id local-demo \
-  --generate-yaml generate.yaml \
-  --mapping-yaml mapping.yaml \
-  --out-manifest build/probe-manifest.json \
-  --out-report build/static-report.md"
-
-# 2. 构建内嵌该 manifest 的专属探针 Mod
-./gradlew :probe-neoforge:build \
-  -PjechProbeManifest=$(pwd)/build/probe-manifest.json \
-  -PjechProbeId=local-demo
-
-./gradlew :probe-fabric:build \
-  -PjechProbeManifest=$(pwd)/build/probe-manifest.json \
-  -PjechProbeId=local-demo
-
-# 3. 结算用户导出的报告并更新 generate.yaml
-./gradlew :compat-probe-analyzer:run --args="settle \
-  --report /path/to/latest-summary.md \
-  --generate-yaml generate.yaml \
-  --mapping-yaml mapping.yaml \
-  --apply \
-  --out-summary build/settlement-summary.md"
-```
+- **多点上传容灾 (`ProbeUploader`)**：默认依次尝试 `paste.rs` -> `dpaste.org` -> `mclo.gs`，全不可用时自动降级到本地 `jech-probe/latest-summary.md` 并给出可点击文件路径。
+- **防屏蔽词/IP 误脱敏 (`ProbePayloadCodec`)**：报告采用可读头 + `JECH_PROBE_B64_START`..`END`（gzip + Base64）封包，即使走 `mclo.gs` 也不会被其敏感词/IP 替换规则破坏 JSON。
+- **运行期自愈（Self-Healing）**：任意候选目标在 `active` 模式下若抛出异常，自动静默降级回 `observe`（纯原版语义），不会导致崩溃。
+- **零指令默认体验**：普通玩家无需输入任何命令；输入 `/jechprobe` 可重新弹出上传按钮，高级调试功能保留在 `/jechprobe debug <status|export|start|stop|mode|toggle>`。

@@ -47,6 +47,8 @@ public final class ProbeAnalyzerCli {
                 case "--probe-id" -> opts.probeId = nextArg(args, ++i, "--probe-id");
                 case "--issue-type" -> opts.issueType = nextArg(args, ++i, "--issue-type");
                 case "--issue-number" -> opts.issueNumber = nextArg(args, ++i, "--issue-number");
+                case "--repo" -> opts.repository = nextArg(args, ++i, "--repo");
+                case "--issue-url" -> opts.issueUrl = nextArg(args, ++i, "--issue-url");
                 case "--mod-name" -> opts.modNameOverride = nextArg(args, ++i, "--mod-name");
                 case "--mod-version" -> opts.modVersionOverride = nextArg(args, ++i, "--mod-version");
                 case "--source-url" -> opts.sourceUrl = nextArg(args, ++i, "--source-url");
@@ -91,6 +93,7 @@ public final class ProbeAnalyzerCli {
         for (int i = 0; i < args.length; i++) {
             switch (args[i]) {
                 case "--report" -> opts.reportPath = Path.of(nextArg(args, ++i, "--report"));
+                case "--report-url" -> opts.reportSourceUrl = nextArg(args, ++i, "--report-url");
                 case "--generate-yaml" -> opts.generateYamlPath = Path.of(nextArg(args, ++i, "--generate-yaml"));
                 case "--mapping-yaml" -> opts.mappingYamlPath = Path.of(nextArg(args, ++i, "--mapping-yaml"));
                 case "--apply" -> opts.applyChanges = true;
