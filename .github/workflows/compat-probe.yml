@@ -65,8 +65,8 @@ permissions:
   issues: write
 
 concurrency:
-  group: compat-probe-${{ github.event.issue.number || inputs.probe_id || github.run_id }}
-  cancel-in-progress: true
+  group: compat-probe-${{ github.event.issue.number || inputs.probe_id || github.run_id }}-${{ github.event.action == 'labeled' && 'label' || 'main' }}
+  cancel-in-progress: false
 
 jobs:
   probe:
