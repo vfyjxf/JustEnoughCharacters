@@ -1,5 +1,6 @@
-package me.towdium.jecharacters.probe.runtime;
+package me.towdium.jecharacters.probe.mc;
 
+import me.towdium.jecharacters.probe.runtime.PinyinMatcher;
 import me.towdium.jecharacters.utils.Match;
 
 import java.util.regex.Matcher;

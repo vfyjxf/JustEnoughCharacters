@@ -5,7 +5,6 @@ plugins {
 
 def rawProbeId = providers.gradleProperty('jechProbeId').orElse('dev').get()
 def safeProbeId = rawProbeId.replaceAll('[^a-zA-Z0-9._-]', '-')
-def probeManifestProp = providers.gradleProperty('jechProbeManifest')
 
 version = "${verspec}.${verbuild}"
 
@@ -37,22 +36,13 @@ dependencies {
 }
 
 compileJava {
-    source(project(':probe-common').sourceSets.main.allSource)
+    // probe-common classes live exclusively inside probe-coremod-neoforge (FMLModType: LIBRARY)
+    // to avoid JPMS split-package ResolutionException between jech_probe and the coremod module.
     source(rootProject.file('probe-mc-common/src/main/java'))
 }
 
-processResources {
-    if (probeManifestProp.isPresent()) {
-        def manifestFile = file(probeManifestProp.get())
-        inputs.file(manifestFile)
-        from(manifestFile) {
-            into 'me/towdium/jecharacters/probe'
-            rename { 'probe-manifest.json' }
-        }
-    } else {
-        from project(':probe-common').sourceSets.main.resources
-    }
-}
+// probe-manifest.json is packaged exclusively inside probe-coremod-neoforge so both layers load
+// the single canonical manifest without duplicate JPMS resources.
 
 var generateModMetadata = tasks.register("generateModMetadata", ProcessResources) {
     var replaceProperties = [

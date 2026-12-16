@@ -38,7 +38,7 @@ public class ProbeClassTransformer {
     public static final Logger LOGGER = LogManager.getLogger("JechProbeTransformer");
 
     public static final String RUNTIME_OWNER = "me/towdium/jecharacters/probe/runtime/ProbeRuntime";
-    public static final String PROBED_SUFFIX_OWNER = "me/towdium/jecharacters/probe/runtime/ProbedSuffixArray";
+    public static final String PROBED_SUFFIX_OWNER = "me/towdium/jecharacters/probe/mc/ProbedSuffixArray";
     public static final String JECH_MATCH_OWNER = "me/towdium/jecharacters/utils/Match";
     public static final String JECH_FAKE_ARRAY_OWNER = "me/towdium/jecharacters/utils/FakeArray";
 
@@ -88,6 +88,15 @@ public class ProbeClassTransformer {
                     LOGGER.error("Failed to read config override manifest from {}", override, e);
                 }
             }
+        }
+
+        try (InputStream is = ProbeClassTransformer.class.getResourceAsStream("/" + ProbeManifest.RESOURCE_PATH)) {
+            if (is != null) {
+                LOGGER.info("Loading embedded JECh probe manifest from module resource {}", ProbeManifest.RESOURCE_PATH);
+                return ProbeManifest.fromStream(is);
+            }
+        } catch (IOException e) {
+            LOGGER.error("Failed to read embedded probe manifest", e);
         }
 
         ClassLoader cl = loader != null ? loader : ProbeClassTransformer.class.getClassLoader();

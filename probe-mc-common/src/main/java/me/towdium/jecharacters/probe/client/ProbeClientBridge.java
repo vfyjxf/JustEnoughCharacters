@@ -1,8 +1,9 @@
 package me.towdium.jecharacters.probe.client;
 
+import me.towdium.jecharacters.probe.asm.ProbeClassTransformer;
+import me.towdium.jecharacters.probe.mc.JechPinyinMatcher;
 import me.towdium.jecharacters.probe.model.ProbeManifest;
 import me.towdium.jecharacters.probe.model.ProbeReport;
-import me.towdium.jecharacters.probe.runtime.JechPinyinMatcher;
 import me.towdium.jecharacters.probe.runtime.ProbePayloadCodec;
 import me.towdium.jecharacters.probe.runtime.ProbeRuntime;
 import me.towdium.jecharacters.probe.runtime.ProbeRuntimeEngine;
@@ -57,7 +58,7 @@ public final class ProbeClientBridge {
             return;
         }
         exportDirectory = (gameDir != null ? gameDir : Path.of(".")).resolve("jech-probe");
-        ProbeRuntimeEngine engine = ProbeRuntime.initDefault(ProbeClientBridge.class.getClassLoader(), configDir);
+        ProbeRuntimeEngine engine = ProbeRuntime.initDefault(ProbeClassTransformer.class.getClassLoader(), configDir);
         engine.setPinyinMatcher(new JechPinyinMatcher());
         engine.setJechVersion(jechVersion);
         engine.setScreenNameSupplier(() -> {

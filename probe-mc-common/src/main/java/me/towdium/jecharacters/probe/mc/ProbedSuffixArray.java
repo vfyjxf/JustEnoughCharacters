@@ -1,5 +1,7 @@
-package me.towdium.jecharacters.probe.runtime;
+package me.towdium.jecharacters.probe.mc;
 
+import me.towdium.jecharacters.probe.runtime.ProbeRuntime;
+import me.towdium.jecharacters.probe.runtime.ProbeRuntimeEngine;
 import me.towdium.jecharacters.utils.Match;
 import me.towdium.pinin.searchers.TreeSearcher;
 import net.minecraft.client.searchtree.SuffixArray;
@@ -10,10 +12,6 @@ import java.util.List;
 /**
  * Instrumented drop-in replacement for Minecraft's {@link SuffixArray} constructed by
  * {@code ProbeClassTransformer} for {@code suffix} candidates.
- *
- * <p>Maintains both the vanilla {@link SuffixArray} and JECh's {@link TreeSearcher} so it can
- * measure exact pinyin deltas ({@code jechResults.size() > vanillaResults.size()}) and honor
- * active vs observe mode cleanly.
  */
 public class ProbedSuffixArray<T> extends SuffixArray<T> {
 
