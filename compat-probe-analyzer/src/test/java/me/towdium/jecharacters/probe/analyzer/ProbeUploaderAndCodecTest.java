@@ -4,6 +4,7 @@ import com.sun.net.httpserver.HttpServer;
 import me.towdium.jecharacters.probe.model.ProbeManifest;
 import me.towdium.jecharacters.probe.model.ProbeManifest.ProbeCandidate;
 import me.towdium.jecharacters.probe.model.ProbeReport;
+import me.towdium.jecharacters.probe.runtime.JechExtraConfigAppender;
 import me.towdium.jecharacters.probe.runtime.PinyinMatcher;
 import me.towdium.jecharacters.probe.runtime.ProbePayloadCodec;
 import me.towdium.jecharacters.probe.runtime.ProbeRuntimeEngine;
@@ -198,5 +199,66 @@ class ProbeUploaderAndCodecTest {
         assertTrue(engine.isCandidateActiveEnabled(1));
         assertFalse(engine.evalContains("铁锭", "tie", 1), "Should safely fall back to vanilla false on exception");
         assertFalse(engine.isCandidateActiveEnabled(1), "Throwing candidate must auto-demote to observe mode");
+    }
+
+    @Test
+    void extraConfigAppenderAppendsDeduplicatedWithoutOverwritingExisting() throws Exception {
+        Path configDir = tempDir.resolve("config");
+        Files.createDirectories(configDir);
+        Path extraFile = configDir.resolve(JechExtraConfigAppender.EXTRA_CONFIG_FILE);
+        Files.writeString(extraFile, """
+                {
+                  "removals": ["old.mod.Foo:bar()V"],
+                  "contains": {
+                    "additional": [
+                      "existing.mod.Search:filter(Ljava/lang/String;)Z"
+                    ]
+                  },
+                  "equals": { "additional": [] },
+                  "suffix": { "additional": [] },
+                  "regExp": { "additional": [] }
+                }
+                """, StandardCharsets.UTF_8);
+
+        ProbeReport report = new ProbeReport();
+        ProbeReport.CandidateRuntimeResult hitContains = new ProbeReport.CandidateRuntimeResult();
+        hitContains.type = "contains";
+        hitContains.target = "dev.nick.invsearch.storage.StorageSearchText:stackMatches(Lnet/minecraft/world/item/ItemStack;Ljava/lang/String;)Z";
+        hitContains.pinyinDeltaHits = 3;
+
+        ProbeReport.CandidateRuntimeResult dupContains = new ProbeReport.CandidateRuntimeResult();
+        dupContains.type = "contains";
+        dupContains.target = "existing.mod.Search:filter(Ljava/lang/String;)Z";
+        dupContains.pinyinDeltaHits = 2;
+
+        ProbeReport.CandidateRuntimeResult hitEquals = new ProbeReport.CandidateRuntimeResult();
+        hitEquals.type = "equals";
+        hitEquals.target = "dev.nick.invsearch.storage.Other:eq(Ljava/lang/String;)Z";
+        hitEquals.pinyinDeltaHits = 2;
+
+        ProbeReport.CandidateRuntimeResult hitStartsWith = new ProbeReport.CandidateRuntimeResult();
+        hitStartsWith.type = "startsWith";
+        hitStartsWith.target = "dev.nick.invsearch.storage.Other:sw(Ljava/lang/String;)Z";
+        hitStartsWith.pinyinDeltaHits = 1;
+
+        report.results.addAll(List.of(hitContains, dupContains, hitEquals, hitStartsWith));
+
+        // 1. Without startsWith support (older published JECh): only contains is appended, startsWith safely skipped
+        JechExtraConfigAppender.AppendResult r1 = JechExtraConfigAppender.appendVerifiedHits(configDir, report, false);
+        assertEquals(1, r1.addedTargets().size());
+        assertEquals(1, r1.skippedUnsupportedTargets().size());
+        String content1 = Files.readString(extraFile, StandardCharsets.UTF_8);
+        assertTrue(content1.contains("old.mod.Foo:bar()V"), "removals must be preserved");
+        assertTrue(content1.contains("existing.mod.Search:filter(Ljava/lang/String;)Z"), "existing additional must be preserved");
+        assertTrue(content1.contains("StorageSearchText:stackMatches"), "new verified contains must be appended");
+        assertFalse(content1.contains("Other:eq"), "equals must not be auto-appended");
+        assertFalse(content1.contains("\"startsWith\""), "startsWith must not be added when unsupported");
+
+        // 2. Idempotent rerun with startsWith enabled: adds startsWith, doesn't duplicate contains
+        JechExtraConfigAppender.AppendResult r2 = JechExtraConfigAppender.appendVerifiedHits(configDir, report, true);
+        assertEquals(1, r2.addedTargets().size());
+        String content2 = Files.readString(extraFile, StandardCharsets.UTF_8);
+        assertTrue(content2.contains("Other:sw"));
+        assertEquals(content2.indexOf("StorageSearchText:stackMatches"), content2.lastIndexOf("StorageSearchText:stackMatches"));
     }
 }

@@ -42,6 +42,10 @@ public final class JechPinyinMatcher implements PinyinMatcher {
         return lastFailureReason;
     }
 
+    public boolean hasStartsWithSupport() {
+        return isAvailable() && startsWith1 != null;
+    }
+
     private synchronized boolean tryBind() {
         if (bound) return true;
         Class<?> matchCls = findMatchClass();

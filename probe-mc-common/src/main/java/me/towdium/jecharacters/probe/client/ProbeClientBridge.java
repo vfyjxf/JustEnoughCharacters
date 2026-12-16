@@ -4,6 +4,7 @@ import me.towdium.jecharacters.probe.asm.ProbeClassTransformer;
 import me.towdium.jecharacters.probe.mc.JechPinyinMatcher;
 import me.towdium.jecharacters.probe.model.ProbeManifest;
 import me.towdium.jecharacters.probe.model.ProbeReport;
+import me.towdium.jecharacters.probe.runtime.JechExtraConfigAppender;
 import me.towdium.jecharacters.probe.runtime.ProbePayloadCodec;
 import me.towdium.jecharacters.probe.runtime.ProbeRuntime;
 import me.towdium.jecharacters.probe.runtime.ProbeRuntimeEngine;
@@ -44,6 +45,7 @@ public final class ProbeClientBridge {
     private static final AtomicBoolean UPLOADING = new AtomicBoolean(false);
 
     private static volatile Path exportDirectory = Path.of("jech-probe");
+    private static volatile Path configDirectory = Path.of("config");
     private static volatile JechPinyinMatcher matcherInstance = null;
     private static volatile Screen lastNonTrivialScreen = null;
     private static volatile long lastPromptedDeltaHits = 0;
@@ -59,6 +61,7 @@ public final class ProbeClientBridge {
             return;
         }
         exportDirectory = (gameDir != null ? gameDir : Path.of(".")).resolve("jech-probe");
+        configDirectory = configDir != null ? configDir : (gameDir != null ? gameDir : Path.of(".")).resolve("config");
         ProbeRuntimeEngine engine = ProbeRuntime.initDefault(ProbeClassTransformer.class.getClassLoader(), configDir);
         JechPinyinMatcher matcher = new JechPinyinMatcher();
         matcherInstance = matcher;
@@ -228,9 +231,30 @@ public final class ProbeClientBridge {
                 }
 
                 ProbeReport report = localBackup != null ? localBackup.report() : engine.buildReport();
+
+                // If user confirmed pinyin search worked, immediately append verified targets to
+                // config/jecharacters-extra.json so they don't have to wait for an upstream JECh release.
+                JechExtraConfigAppender.AppendResult extraResult = null;
+                if (Boolean.TRUE.equals(worked) && report.summary.candidatesWithPinyinDelta > 0) {
+                    try {
+                        boolean allowStartsWith = matcherInstance != null && matcherInstance.hasStartsWithSupport();
+                        extraResult = JechExtraConfigAppender.appendVerifiedHits(configDirectory, report, allowStartsWith);
+                    } catch (Exception e) {
+                        LOGGER.warn("Failed to append verified hits to jecharacters-extra.json", e);
+                    }
+                }
+
                 String pastePayload = ProbePayloadCodec.encodeForPaste(report);
                 ProbeUploader uploader = new ProbeUploader();
                 ProbeUploader.UploadResult res = uploader.upload(pastePayload);
+
+                if (extraResult != null && !extraResult.addedTargets().isEmpty()) {
+                    printChat(Component.literal("[JECh 自测] ")
+                            .withStyle(ChatFormatting.GOLD, ChatFormatting.BOLD)
+                            .append(Component.literal("已自动追加 " + extraResult.addedTargets().size()
+                                    + " 条兼容配置到 config/jecharacters-extra.json，删掉探针后重进游戏即可直接生效，无需等更新！")
+                                    .withStyle(ChatFormatting.GREEN)));
+                }
 
                 if (res.ok()) {
                     uploadedSuccessfully = true;
