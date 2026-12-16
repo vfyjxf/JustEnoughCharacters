@@ -44,6 +44,7 @@ public final class ProbeClientBridge {
     private static final AtomicBoolean UPLOADING = new AtomicBoolean(false);
 
     private static volatile Path exportDirectory = Path.of("jech-probe");
+    private static volatile JechPinyinMatcher matcherInstance = null;
     private static volatile Screen lastNonTrivialScreen = null;
     private static volatile long lastPromptedDeltaHits = 0;
     private static volatile long lastPromptTimeMs = 0;
@@ -59,7 +60,9 @@ public final class ProbeClientBridge {
         }
         exportDirectory = (gameDir != null ? gameDir : Path.of(".")).resolve("jech-probe");
         ProbeRuntimeEngine engine = ProbeRuntime.initDefault(ProbeClassTransformer.class.getClassLoader(), configDir);
-        engine.setPinyinMatcher(new JechPinyinMatcher());
+        JechPinyinMatcher matcher = new JechPinyinMatcher();
+        matcherInstance = matcher;
+        engine.setPinyinMatcher(matcher);
         engine.setJechVersion(jechVersion);
         engine.setScreenNameSupplier(() -> {
             Minecraft mc = Minecraft.getInstance();
@@ -103,7 +106,10 @@ public final class ProbeClientBridge {
                         .withStyle(ChatFormatting.WHITE)));
 
         if (!engine.buildReport().summary.jechDetected) {
-            printChat(Component.literal("[JECh 自测] 未检测到 JECh，请确认已同时安装 Just Enough Characters！")
+            String detail = matcherInstance != null && !matcherInstance.getLastFailureReason().isEmpty()
+                    ? (" (" + matcherInstance.getLastFailureReason() + ")")
+                    : "";
+            printChat(Component.literal("[JECh 自测] 未检测到 JECh，请确认已同时安装 Just Enough Characters！" + detail)
                     .withStyle(ChatFormatting.RED));
         }
     }
