@@ -307,13 +307,16 @@ jobs:
           done
 
           # Prune oldest assets beyond 30 to keep the rolling release tidy
-          gh api "repos/${{ github.repository }}/releases/tags/${TAG}" | python3 - <<'PY'
+          gh api "repos/${{ github.repository }}/releases/tags/${TAG}" > probe-work/release.json
+          python3 - "${{ github.repository }}" <<'PY'
           import sys, json, subprocess
-          rel = json.load(sys.stdin)
+          repo = sys.argv[1]
+          with open("probe-work/release.json", "r", encoding="utf-8") as f:
+              rel = json.load(f)
           assets = sorted(rel.get("assets", []), key=lambda a: a.get("created_at", ""))
           for old in assets[:-30]:
               print(f"Pruning old probe asset: {old['name']}")
-              subprocess.run(["gh", "api", "-X", "DELETE", f"repos/{rel['url'].split('/repos/')[1].split('/releases/')[0]}/releases/assets/{old['id']}"], check=False)
+              subprocess.run(["gh", "api", "-X", "DELETE", f"repos/{repo}/releases/assets/{old['id']}"], check=False)
           PY
 
       - name: Upload probe harness & analysis artifact (archive)
