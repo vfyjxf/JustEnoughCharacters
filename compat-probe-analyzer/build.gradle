@@ -31,3 +31,21 @@ dependencies {
 test {
     useJUnitPlatform()
 }
+
+tasks.register('fatJar', Jar) {
+    group = 'build'
+    description = 'Builds a standalone executable jar for compat-probe-analyzer.'
+    archiveBaseName.set('compat-probe-analyzer')
+    archiveClassifier.set('all')
+    duplicatesStrategy = DuplicatesStrategy.EXCLUDE
+    manifest {
+        attributes 'Main-Class': 'me.towdium.jecharacters.probe.analyzer.ProbeAnalyzerCli'
+    }
+    from(sourceSets.main.output)
+    dependsOn configurations.runtimeClasspath
+    from({
+        configurations.runtimeClasspath.collect { it.isDirectory() ? it : zipTree(it) }
+    }) {
+        exclude 'META-INF/*.SF', 'META-INF/*.DSA', 'META-INF/*.RSA', 'META-INF/MANIFEST.MF', 'module-info.class'
+    }
+}

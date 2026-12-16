@@ -110,9 +110,15 @@ jobs:
 
           SOURCE_URL=$(cat settle-work/source-url.txt || true)
 
-          ./gradlew :compat-probe-analyzer:installDist
+          if gh release download probe-templates --pattern 'compat-probe-analyzer-all.jar' --dir settle-work 2>/dev/null && [ -f settle-work/compat-probe-analyzer-all.jar ]; then
+            SETTLE_BIN=(java -jar "$(pwd)/settle-work/compat-probe-analyzer-all.jar")
+          else
+            ./gradlew :compat-probe-analyzer:installDist
+            SETTLE_BIN=("$(pwd)/compat-probe-analyzer/build/install/compat-probe-analyzer/bin/compat-probe-analyzer")
+          fi
+
           SETTLE_CMD=(
-            "$(pwd)/compat-probe-analyzer/build/install/compat-probe-analyzer/bin/compat-probe-analyzer" settle
+            "${SETTLE_BIN[@]}" settle
             --report "$(pwd)/settle-work/report-payload.txt"
             --generate-yaml "$(pwd)/generate.yaml"
             --mapping-yaml "$(pwd)/mapping.yaml"

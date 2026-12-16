@@ -1,0 +1,105 @@
+# Builds and publishes precompiled JECh probe template jars + standalone analyzer fatJar
+# whenever probe harness or analyzer source changes. `compat-probe.yml` downloads these
+# templates and repackages `probe-manifest.json` in ~0.1s without invoking Gradle, cutting
+# per-issue CI latency from ~6 minutes down to ~20 seconds.
+name: probe-templates
+
+on:
+  push:
+    branches: ['1.21.1']
+    paths:
+      - 'probe-common/**'
+      - 'probe-mc-common/**'
+      - 'probe-coremod-neoforge/**'
+      - 'probe-neoforge/**'
+      - 'probe-fabric/**'
+      - 'compat-probe-analyzer/**'
+      - 'gradle.properties'
+      - 'settings.gradle'
+      - '.github/workflows/probe-templates.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: probe-templates-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-templates:
+    name: Build & publish probe templates
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Check out 1.21.1 branch
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v6
+        with:
+          gradle-version: wrapper
+          gradle-home-cache-excludes: |
+            caches/neoformruntime/intermediate_results
+
+      - name: Cache Minecraft transformations
+        uses: actions/cache@v5
+        with:
+          path: ~/.gradle/caches/neoformruntime/intermediate_results
+          key: neoform-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('gradle.properties', '**/*.gradle', 'gradle/wrapper/gradle-wrapper.properties', '**/accesstransformer.cfg') }}
+          restore-keys: |
+            neoform-${{ runner.os }}-${{ runner.arch }}-
+
+      - name: Test analyzer and build template jars
+        run: |
+          set -euo pipefail
+          ./gradlew :compat-probe-analyzer:test :compat-probe-analyzer:fatJar :probe-neoforge:build :probe-fabric:build -PjechProbeId=template
+
+          mkdir -p template-dist
+          cp compat-probe-analyzer/build/libs/compat-probe-analyzer-all.jar template-dist/compat-probe-analyzer-all.jar
+          cp probe-neoforge/build/libs/jech-probe-harness-*-neoforge-template-*.jar template-dist/jech-probe-template-1.21.1-neoforge.jar
+
+          for f in probe-fabric/build/libs/jech-probe-harness-*-fabric-template-*.jar; do
+            case "$f" in
+              *-sources.jar|*-dev.jar) continue ;;
+              *) cp "$f" template-dist/jech-probe-template-1.21.1-fabric.jar ;;
+            esac
+          done
+
+          cat > template-dist/templates-meta.json <<EOF
+          {
+            "sha": "${GITHUB_SHA}",
+            "ref": "${GITHUB_REF_NAME}",
+            "builtAt": "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          }
+          EOF
+          ls -lh template-dist/
+
+      - name: Publish to probe-templates pre-release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          TAG="probe-templates"
+          if ! gh release view "$TAG" >/dev/null 2>&1; then
+            gh release create "$TAG" \
+              --prerelease \
+              --target 1.21.1 \
+              --title "JECh Compat Probe Templates (Internal CI Cache)" \
+              --notes "Precompiled probe harness templates and analyzer CLI jar used by compat-probe.yml for ~20s instant issue builds."
+          fi
+
+          gh release upload "$TAG" \
+            template-dist/compat-probe-analyzer-all.jar \
+            template-dist/jech-probe-template-1.21.1-neoforge.jar \
+            template-dist/jech-probe-template-1.21.1-fabric.jar \
+            template-dist/templates-meta.json \
+            --clobber
