@@ -1,0 +1,270 @@
+# JECh Self-Service Compat Probe CI
+#
+# Triggered when a user opens a `compat-probe` issue, comments `/jech-probe`, or via manual
+# `workflow_dispatch`. Resolves the target mod jar, runs static ASM bytecode analysis against
+# `generate.yaml`, builds a customized probe harness mod jar (`jech-probe-harness-*.jar`),
+# uploads it as a workflow artifact, and posts clear in-game test instructions back to the issue.
+name: compat-probe
+
+on:
+  issues:
+    types: [opened, labeled]
+  issue_comment:
+    types: [created]
+  workflow_dispatch:
+    inputs:
+      mod_source:
+        description: "Modrinth URL/slug, CurseForge URL/slug, or direct https .jar URL"
+        required: true
+        type: string
+      loader:
+        description: "Target mod loader"
+        required: true
+        default: "neoforge"
+        type: choice
+        options:
+          - neoforge
+          - fabric
+          - both
+      mc_version:
+        description: "Minecraft version"
+        required: false
+        default: "1.21.1"
+        type: string
+      mod_version:
+        description: "Optional version substring filter (leave empty for latest)"
+        required: false
+        default: ""
+        type: string
+      issue_type:
+        description: "Compat issue type"
+        required: false
+        default: "missing"
+        type: choice
+        options:
+          - missing
+          - broken
+      extra_packages:
+        description: "Optional comma-separated extra package hints"
+        required: false
+        default: ""
+        type: string
+      issue_number:
+        description: "Optional issue number to post the reply to"
+        required: false
+        default: ""
+        type: string
+      probe_id:
+        description: "Optional custom probe ID"
+        required: false
+        default: ""
+        type: string
+
+permissions:
+  contents: read
+  issues: write
+
+concurrency:
+  group: compat-probe-${{ github.event.issue.number || inputs.probe_id || github.run_id }}
+  cancel-in-progress: false
+
+jobs:
+  probe:
+    name: Analyze mod & build probe harness
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    if: >-
+      github.event_name == 'workflow_dispatch'
+      || (github.event_name == 'issues' && contains(github.event.issue.labels.*.name, 'compat-probe'))
+      || (github.event_name == 'issue_comment' && !github.event.issue.pull_request && contains(github.event.comment.body, '/jech-probe'))
+    steps:
+      - name: Check out 1.21.1 branch
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v6
+        with:
+          gradle-version: wrapper
+          gradle-home-cache-excludes: |
+            caches/neoformruntime/intermediate_results
+
+      - name: Cache Minecraft transformations
+        uses: actions/cache@v5
+        with:
+          path: ~/.gradle/caches/neoformruntime/intermediate_results
+          key: neoform-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('gradle.properties', '**/*.gradle', 'gradle/wrapper/gradle-wrapper.properties', '**/accesstransformer.cfg') }}
+
+      - name: Parse trigger parameters
+        id: parse
+        env:
+          ISSUE_BODY: ${{ github.event.issue.body }}
+          COMMENT_BODY: ${{ github.event.comment.body }}
+          ISSUE_NUMBER: ${{ github.event.issue.number || inputs.issue_number }}
+          INPUT_MOD_SOURCE: ${{ inputs.mod_source }}
+          INPUT_LOADER: ${{ inputs.loader }}
+          INPUT_MC_VERSION: ${{ inputs.mc_version }}
+          INPUT_MOD_VERSION: ${{ inputs.mod_version }}
+          INPUT_ISSUE_TYPE: ${{ inputs.issue_type }}
+          INPUT_EXTRA_PACKAGES: ${{ inputs.extra_packages }}
+          INPUT_PROBE_ID: ${{ inputs.probe_id }}
+        run: |
+          set -euo pipefail
+          mkdir -p probe-work/out
+          printf '%s' "$ISSUE_BODY" > probe-work/issue-body.md
+          printf '%s' "$COMMENT_BODY" > probe-work/comment-body.md
+
+          python3 scripts/compat-probe/parse_issue.py \
+            --mode probe \
+            --issue-body-file probe-work/issue-body.md \
+            --comment-body-file probe-work/comment-body.md \
+            --issue-number "$ISSUE_NUMBER" \
+            --mod-source "$INPUT_MOD_SOURCE" \
+            --loader "$INPUT_LOADER" \
+            --mc-version "$INPUT_MC_VERSION" \
+            --mod-version "$INPUT_MOD_VERSION" \
+            --issue-type "$INPUT_ISSUE_TYPE" \
+            --extra-packages "$INPUT_EXTRA_PACKAGES" \
+            --probe-id "$INPUT_PROBE_ID" \
+            --out probe-work/request.json
+
+          PROBE_ID=$(python3 -c 'import json; print(json.load(open("probe-work/request.json"))["probe_id"])')
+          LOADERS=$(python3 -c 'import json; print(" ".join(json.load(open("probe-work/request.json"))["loaders"]))')
+          ISSUE_NUM=$(python3 -c 'import json; print(json.load(open("probe-work/request.json"))["issue_number"])')
+          echo "probe_id=$PROBE_ID" >> "$GITHUB_OUTPUT"
+          echo "loaders=$LOADERS" >> "$GITHUB_OUTPUT"
+          echo "issue_number=$ISSUE_NUM" >> "$GITHUB_OUTPUT"
+
+      - name: Resolve mod, run static bytecode scan, and build harness jar(s)
+        env:
+          CF_API_KEY: ${{ secrets.CF_API_KEY }}
+        run: |
+          set -euo pipefail
+          mkdir -p probe-work/jars probe-work/dist
+
+          MOD_SOURCE=$(python3 -c 'import json; print(json.load(open("probe-work/request.json"))["mod_source"])')
+          MC_VERSION=$(python3 -c 'import json; print(json.load(open("probe-work/request.json"))["mc_version"])')
+          MOD_VERSION=$(python3 -c 'import json; print(json.load(open("probe-work/request.json"))["mod_version"])')
+          ISSUE_TYPE=$(python3 -c 'import json; print(json.load(open("probe-work/request.json"))["issue_type"])')
+          EXTRA_PACKAGES=$(python3 -c 'import json; print(json.load(open("probe-work/request.json"))["extra_packages"])')
+          PROBE_ID="${{ steps.parse.outputs.probe_id }}"
+          ISSUE_NUM="${{ steps.parse.outputs.issue_number }}"
+
+          ./gradlew :compat-probe-analyzer:installDist
+          ANALYZER_BIN="$(pwd)/compat-probe-analyzer/build/install/compat-probe-analyzer/bin/compat-probe-analyzer"
+
+          for LOADER in ${{ steps.parse.outputs.loaders }}; do
+            echo "=== Processing loader: $LOADER ==="
+            META_FILE="probe-work/resolved-${LOADER}.json"
+            python3 scripts/compat-probe/resolve_mod.py \
+              --source "$MOD_SOURCE" \
+              --loader "$LOADER" \
+              --mc-version "$MC_VERSION" \
+              --mod-version "$MOD_VERSION" \
+              --out-dir "probe-work/jars/${LOADER}" \
+              --out-meta "$META_FILE"
+
+            JAR_PATH=$(python3 -c "import json; print(json.load(open('$META_FILE'))['jarPath'])")
+            MOD_NAME=$(python3 -c "import json; print(json.load(open('$META_FILE'))['modName'])")
+            RESOLVED_VER=$(python3 -c "import json; print(json.load(open('$META_FILE'))['modVersion'])")
+            SOURCE_URL=$(python3 -c "import json; print(json.load(open('$META_FILE'))['sourceUrl'])")
+
+            MANIFEST_PATH="$(pwd)/probe-work/dist/probe-manifest-${LOADER}.json"
+            REPORT_PATH="$(pwd)/probe-work/dist/static-analysis-report-${LOADER}.md"
+
+            SCAN_CMD=(
+              "$ANALYZER_BIN" scan
+              --jar "$JAR_PATH"
+              --loader "$LOADER"
+              --mc-version "$MC_VERSION"
+              --probe-id "$PROBE_ID"
+              --issue-type "$ISSUE_TYPE"
+              --generate-yaml "$(pwd)/generate.yaml"
+              --mapping-yaml "$(pwd)/mapping.yaml"
+              --mod-name "$MOD_NAME"
+              --mod-version "$RESOLVED_VER"
+              --source-url "$SOURCE_URL"
+              --out-manifest "$MANIFEST_PATH"
+              --out-report "$REPORT_PATH"
+            )
+            if [ -n "$ISSUE_NUM" ]; then
+              SCAN_CMD+=(--issue-number "$ISSUE_NUM")
+            fi
+            if [ -n "$EXTRA_PACKAGES" ]; then
+              SCAN_CMD+=(--extra-packages "$EXTRA_PACKAGES")
+            fi
+
+            "${SCAN_CMD[@]}"
+
+            if [ "$LOADER" = "neoforge" ]; then
+              ./gradlew :probe-neoforge:build \
+                -PjechProbeManifest="$MANIFEST_PATH" \
+                -PjechProbeId="$PROBE_ID"
+              cp probe-neoforge/build/libs/jech-probe-harness-*-neoforge-*.jar probe-work/dist/
+            elif [ "$LOADER" = "fabric" ]; then
+              ./gradlew :probe-fabric:build \
+                -PjechProbeManifest="$MANIFEST_PATH" \
+                -PjechProbeId="$PROBE_ID"
+              # Copy remapped jar (exclude -sources/-dev if any)
+              for f in probe-fabric/build/libs/jech-probe-harness-*-fabric-*.jar; do
+                case "$f" in
+                  *-sources.jar|*-dev.jar) continue ;;
+                  *) cp "$f" probe-work/dist/ ;;
+                esac
+              done
+            fi
+          done
+
+          ls -lh probe-work/dist/
+
+      - name: Upload probe harness & analysis artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: jech-probe-${{ steps.parse.outputs.probe_id }}
+          path: probe-work/dist/
+          if-no-files-found: error
+
+      - name: Write step summary & issue reply markdown
+        env:
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          PROBE_ID: ${{ steps.parse.outputs.probe_id }}
+        run: |
+          set -euo pipefail
+          {
+            echo "## JECh Compat Probe Build Ready (\`${PROBE_ID}\`)"
+            echo ""
+            echo "📦 **Download Artifact / 下载探针 Mod**: [Workflow Run #${{ github.run_number }} — \`jech-probe-${PROBE_ID}\`](${RUN_URL})"
+            echo ""
+            echo "### 自测与结题步骤 / How to Test & Settle"
+            echo "1. 从上方链接下载 \`jech-probe-${PROBE_ID}\` 压缩包，解压得到 \`jech-probe-harness-*.jar\`。"
+            echo "2. 将该 jar 与 **Just Enough Characters (JECh)** 及目标模组一起放入 \`mods/\` 启动游戏（无需修改其他配置）。"
+            echo "3. 进游戏切到中文语言，打开目标模组搜索框输入拼音（例如 \`tie\` / \`zuan\` / \`shi\`）："
+            echo "   - 默认 \`active\` 模式下会直接尝试生效，可直观确认搜索框是否已支持拼音；"
+            echo "   - 若出现异常可运行 \`/jechprobe mode observe\` 切回仅观察模式，或 \`/jechprobe toggle <id>\` 关闭单个候选；"
+            echo "   - 测试完成后运行 \`/jechprobe confirm yes\`（或 \`no\`）导出报告（直接关闭游戏也会自动导出到 \`jech-probe/latest-summary.md\`）。"
+            echo "4. 打开游戏目录下的 \`jech-probe/latest-summary.md\`，**全选复制并直接粘贴回复到本 Issue**，CI 将自动结算验证并开启 PR 等待维护者审查合并！"
+            echo ""
+            for rpt in probe-work/dist/static-analysis-report-*.md; do
+              [ -f "$rpt" ] || continue
+              echo "---"
+              cat "$rpt"
+              echo ""
+            done
+          } > probe-work/reply.md
+
+          cat probe-work/reply.md >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Comment on Issue with harness download link and instructions
+        if: ${{ steps.parse.outputs.issue_number != '' }}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          ISSUE_NUMBER: ${{ steps.parse.outputs.issue_number }}
+        run: |
+          gh issue comment "$ISSUE_NUMBER" --body-file probe-work/reply.md
